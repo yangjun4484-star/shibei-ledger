@@ -34,11 +34,15 @@ export interface OcrExtractionContext {
   defaultAccountId?: string
 }
 
+/** 马币换算人民币的固定汇率（快照价，2026-12-10 约 1 马币 = 1.61 人民币；汇率变化大时更新此处）。 */
+const MYR_TO_CNY_RATE = 1.61
+
 const rawModelBillSchema = z.object({
   isBill: z.boolean().default(true),
   kind: z.enum(['expense', 'income', 'transfer']).default('expense'),
   amount: z.union([z.number(), z.string()]).nullable().optional(),
   amountCents: z.number().int().optional(),
+  currency: z.enum(['MYR', 'CNY']).nullable().optional(),
   occurredOn: z.string().nullable().optional(),
   merchant: z.string().nullable().optional(),
   item: z.string().nullable().optional(),
@@ -114,6 +118,7 @@ const SYSTEM_PROMPT = `根据 iOS 截图 OCR 文本提取一笔已发生的交�
 - 优先取本笔的“实付款、实付金额、实际支付、已支付、已付款、实收、退款到账”金额，包括“已支付 0.99 元”这种不带负号的支出。其次是单笔交易标题下带正负号的金额。已完成订单的“合计、到手”仅在上下文能确认是最终付款时使用。
 - 同一笔明细重复显示金额只取一次。忽略原价、应付金额、优惠、累计省钱、积分、里程、卡尾号和单号。有多个互相冲突的实付金额且无法消歧时返回 isBill:false。
 - amount 填正数，单位元，最多两位小数。kind 为 expense（付款）、income（收款、退款到账）或 transfer（明确的本人账户间划转）。
+- 币种：金额带 RM 或 MYR 是马币，currency 填 "MYR"；带 ¥、￥或“元”是人民币，填 "CNY"；无法判断填 null。amount 填账单原币种的金额数字，不要自己换算；马币由程序按固定汇率 1 马币 = 1.61 人民币换算后入账，原金额会保留在备注里。
 - occurredOn 取本笔付款、交易或到账日期。缺少这类日期时可取订单的骑行或乘车日期；订单时间只有在能对应到已完成的这笔交易时才用。格式为 YYYY-MM-DD，只有状态栏时刻或日期无法确认时填 null。
 
 【微信 / 支付宝转账方向】
@@ -137,6 +142,7 @@ const SYSTEM_PROMPT = `根据 iOS 截图 OCR 文本提取一笔已发生的交�
   "isBill": true,
   "kind": "expense",
   "amount": 36.63,
+  "currency": "CNY",
   "occurredOn": "2026-12-04",
   "merchant": "商户名或 null",
   "item": "核心商品/服务或 null",
@@ -365,6 +371,45 @@ const FEW_SHOT_ASSISTANT_5 = JSON.stringify({
   confidence: 0.96,
 })
 
+const FEW_SHOT_USER_6 = `当前日期参考：2026-12-11
+
+【可选支出分类】
+- 餐饮 > 早餐、午餐、晚餐、零食、饮料
+- 交通 > 打车、公交地铁
+- 人情 > 红包、请客、礼物
+- 其他
+
+【可选收入分类】
+- 其他 > 退款、其他收入
+
+【可选账户】
+- 微信钱包 (ewallet)
+- 支付宝 (ewallet)
+- 储蓄卡 (debit)
+
+【iOS OCR 原始文本】
+14:22
+Grab
+RM 25.00
+Completed
+10 Dec 2026 18:30
+Visa •• 1234`
+
+const FEW_SHOT_ASSISTANT_6 = JSON.stringify({
+  isBill: true,
+  kind: 'expense',
+  amount: 25,
+  currency: 'MYR',
+  occurredOn: '2026-12-10',
+  merchant: 'Grab',
+  item: null,
+  paymentMethod: 'Visa •• 1234',
+  categoryPath: '交通 > 打车',
+  accountName: null,
+  toAccountName: null,
+  confidence: 0.94,
+})
+
 /** 构造发往大模型的完整提示词消息序列。 */
 export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
   const userContent = [
@@ -393,6 +438,8 @@ export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_4 },
     { role: 'user', content: FEW_SHOT_USER_5 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_5 },
+    { role: 'user', content: FEW_SHOT_USER_6 },
+    { role: 'assistant', content: FEW_SHOT_ASSISTANT_6 },
     { role: 'user', content: FEW_SHOT_USER_3 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_3 },
     { role: 'user', content: userContent },
@@ -726,6 +773,10 @@ export function resolveOcrBill(
     }
   }
 
+  // 马币账单按固定汇率换算成人民币入账，原金额保留在备注里。
+  const isMyr = raw.currency === 'MYR'
+  const convertedAmountCents = isMyr ? Math.round(amountCents * MYR_TO_CNY_RATE) : amountCents
+
   const modelDate = normalizeDateKey(raw.occurredOn)
   const occurredOn = ctx.overrideOccurredOn ?? modelDate ?? ctx.today
   const dateFallback = !ctx.overrideOccurredOn && modelDate === null
@@ -762,12 +813,13 @@ export function resolveOcrBill(
   const item = itemText && itemText !== category?.fullPath && normalizeToken(itemText) !== normalizeToken(merchant ?? '')
     ? itemText
     : null
-  const note = [merchant, item].filter(Boolean).join(' · ').slice(0, 60)
+  const originalAmountNote = isMyr ? `原 RM${formatYuanSimple(amountCents)}` : null
+  const note = [originalAmountNote, merchant, item].filter(Boolean).join(' · ').slice(0, 60)
   const confidence = typeof raw.confidence === 'number' ? raw.confidence : 0.85
 
   return {
     kind,
-    amountCents,
+    amountCents: convertedAmountCents,
     occurredOn,
     dateFallback,
     merchant,

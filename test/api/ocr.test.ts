@@ -366,9 +366,9 @@ describe('OCR 账单提示词与结果映射引擎', () => {
       categories: SAMPLE_CATEGORIES,
       accounts: SAMPLE_ACCOUNTS,
     })
-    // system + 五个示例（user/assistant 各五条）+ 本次用户文本。
-    expect(messages).toHaveLength(12)
-    expect(messages.filter((m) => m.role === 'user')).toHaveLength(6)
+    // system + 六个示例（user/assistant 各六条）+ 本次用户文本。
+    expect(messages).toHaveLength(14)
+    expect(messages.filter((m) => m.role === 'user')).toHaveLength(7)
 
     const bikeSample = messages.at(-3)?.content ?? ''
     expect(bikeSample).toContain('卡路里粉碎机')
@@ -428,6 +428,36 @@ describe('OCR 账单提示词与结果映射引擎', () => {
     })
     expect(expenseResolved.kind).toBe('expense')
     expect(expenseResolved.amountCents).toBe(3200)
+  })
+
+  test('马币账单按固定汇率换算成人民币入账，原金额保留在备注里', () => {
+    const messages = buildOcrBillMessages({
+      ocrText: '随便一段',
+      today: '2026-12-11',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    // 示例顺序：分栏账单、电商订单、微信收款、微信付款、马币打车、单车订单。
+    const myrAnswer = parseOcrModelJson(messages[10]?.content ?? '')
+    expect(myrAnswer).toMatchObject({
+      kind: 'expense',
+      amount: 25,
+      currency: 'MYR',
+      occurredOn: '2026-12-10',
+      merchant: 'Grab',
+      categoryPath: '交通 > 打车',
+    })
+    const resolved = resolveOcrBill(myrAnswer, {
+      ocrText: 'Grab\nRM 25.00\nCompleted\n10 Dec 2026 18:30',
+      today: '2026-12-11',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    expect(resolved.kind).toBe('expense')
+    // RM25.00 × 1.61 = ¥40.25。
+    expect(resolved.amountCents).toBe(4025)
+    expect(resolved.note).toContain('原 RM25.00')
+    expect(resolved.note).toContain('Grab')
   })
 
   test('备注由清洗后的商户和商品拼装，模型备注中的优惠或口号不参与', () => {
