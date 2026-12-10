@@ -89,6 +89,7 @@ const SAMPLE_CATEGORIES: OcrCategoryOption[] = [
   { id: 'cat-other-exp', name: '其他', kind: 'expense', parentId: null, seedKey: 'expense.other' },
   { id: 'cat-income-other', name: '其他', kind: 'income', parentId: null, seedKey: 'income.other' },
   { id: 'cat-refund', name: '退款', kind: 'income', parentId: 'cat-income-other', seedKey: 'income.other.refund' },
+  { id: 'cat-misc-income', name: '其他收入', kind: 'income', parentId: 'cat-income-other', seedKey: 'income.other.misc' },
 ]
 
 const SAMPLE_ACCOUNTS: OcrAccountOption[] = [
@@ -365,9 +366,9 @@ describe('OCR 账单提示词与结果映射引擎', () => {
       categories: SAMPLE_CATEGORIES,
       accounts: SAMPLE_ACCOUNTS,
     })
-    // system + 三个示例（user/assistant 各三条）+ 本次用户文本。
-    expect(messages).toHaveLength(8)
-    expect(messages.filter((m) => m.role === 'user')).toHaveLength(4)
+    // system + 五个示例（user/assistant 各五条）+ 本次用户文本。
+    expect(messages).toHaveLength(12)
+    expect(messages.filter((m) => m.role === 'user')).toHaveLength(6)
 
     const bikeSample = messages.at(-3)?.content ?? ''
     expect(bikeSample).toContain('卡路里粉碎机')
@@ -383,6 +384,50 @@ describe('OCR 账单提示词与结果映射引擎', () => {
       categoryPath: '交通 > 单车',
     })
     expect(messages.at(-2)?.content).not.toContain('"note"')
+  })
+
+  test('少样本覆盖微信转账收款与付款方向', () => {
+    const messages = buildOcrBillMessages({
+      ocrText: '随便一段',
+      today: '2026-12-11',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    // 示例顺序：分栏账单、电商订单、微信收款、微信付款、单车订单。
+    const incomeAnswer = parseOcrModelJson(messages[6]?.content ?? '')
+    expect(incomeAnswer).toMatchObject({
+      kind: 'income',
+      amount: 1000,
+      occurredOn: '2026-12-10',
+      accountName: '微信钱包',
+      categoryPath: '其他 > 其他收入',
+    })
+    const incomeResolved = resolveOcrBill(incomeAnswer, {
+      ocrText: '',
+      today: '2026-12-11',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    expect(incomeResolved.kind).toBe('income')
+    expect(incomeResolved.amountCents).toBe(100000)
+
+    const expenseAnswer = parseOcrModelJson(messages[8]?.content ?? '')
+    expect(expenseAnswer).toMatchObject({
+      kind: 'expense',
+      amount: 32,
+      occurredOn: '2026-12-10',
+      merchant: '许卢炜锋',
+      accountName: null,
+      categoryPath: null,
+    })
+    const expenseResolved = resolveOcrBill(expenseAnswer, {
+      ocrText: '',
+      today: '2026-12-11',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    expect(expenseResolved.kind).toBe('expense')
+    expect(expenseResolved.amountCents).toBe(3200)
   })
 
   test('备注由清洗后的商户和商品拼装，模型备注中的优惠或口号不参与', () => {

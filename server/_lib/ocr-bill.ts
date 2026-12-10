@@ -116,6 +116,11 @@ const SYSTEM_PROMPT = `根据 iOS 截图 OCR 文本提取一笔已发生的交�
 - amount 填正数，单位元，最多两位小数。kind 为 expense（付款）、income（收款、退款到账）或 transfer（明确的本人账户间划转）。
 - occurredOn 取本笔付款、交易或到账日期。缺少这类日期时可取订单的骑行或乘车日期；订单时间只有在能对应到已完成的这笔交易时才用。格式为 YYYY-MM-DD，只有状态栏时刻或日期无法确认时填 null。
 
+【微信 / 支付宝转账方向】
+- 只看“谁收款”定方向，不要看“转账”两个字。“你已收款，资金已存入零钱”表示别人转给你，是 income；“XXX已收款”（别人的名字 + 已收款）表示你转给别人，是 expense，merchant 填对方名字。
+- 转给个人（朋友、家人、同学）永远不是 transfer。transfer 只用于本人名下两个账户之间划转，且必须能同时确定两个不同的本人账户；确定不了就不能判 transfer。
+- “转账时间”和“收款时间”同时出现不代表 transfer，只表示这是一笔转账记录，方向仍按上面“谁收款”判断。
+
 【商户、商品与支付方式】
 - 商户 merchant 取实际商户或收款方，商品 item 只写具体商品、服务或行程。两者分别填写，缺少证据填 null。忽略广告、按钮、问卷原句、物流地址、收钱码等通用说明和单号；可纠正明显的 OCR 字形错误，如“闹鱼”→“闲鱼”。
 - 共享单车详情用“本次骑行”的里程或明确起终点作为 item，如“骑行 2km”。“卡路里粉碎机、低碳出行、本次减碳、累计减碳、骑行卡、已省、本单共省”属于活动或统计。只有当前页确有骑行订单证据时，页面评价问题里的“美团电单车”等明确品牌才可用于确认商户，写成“美团单车”等简称。
@@ -281,6 +286,85 @@ const FEW_SHOT_ASSISTANT_3 = JSON.stringify({
   confidence: 0.93,
 })
 
+const FEW_SHOT_USER_4 = `当前日期参考：2026-12-11
+
+【可选支出分类】
+- 餐饮 > 早餐、午餐、晚餐、零食、饮料
+- 交通 > 打车、公交地铁
+- 人情 > 红包、请客、礼物
+- 其他
+
+【可选收入分类】
+- 其他 > 退款、其他收入
+
+【可选账户】
+- 微信钱包 (ewallet)
+- 支付宝 (ewallet)
+- 储蓄卡 (debit)
+
+【iOS OCR 原始文本】
+01:00
+<
+你已收款，资金已存入零钱
+¥1000.00
+零钱余额
+转账时间 2026年12月10日 18:01:09
+收款时间 2026年12月10日 18:11:42
+账单详情`
+
+const FEW_SHOT_ASSISTANT_4 = JSON.stringify({
+  isBill: true,
+  kind: 'income',
+  amount: 1000,
+  occurredOn: '2026-12-10',
+  merchant: null,
+  item: null,
+  paymentMethod: '零钱',
+  categoryPath: '其他 > 其他收入',
+  accountName: '微信钱包',
+  toAccountName: null,
+  confidence: 0.97,
+})
+
+const FEW_SHOT_USER_5 = `当前日期参考：2026-12-11
+
+【可选支出分类】
+- 餐饮 > 早餐、午餐、晚餐、零食、饮料
+- 交通 > 打车、公交地铁
+- 人情 > 红包、请客、礼物
+- 其他
+
+【可选收入分类】
+- 其他 > 退款、其他收入
+
+【可选账户】
+- 微信钱包 (ewallet)
+- 支付宝 (ewallet)
+- 储蓄卡 (debit)
+
+【iOS OCR 原始文本】
+01:00
+<
+许卢炜锋已收款
+¥32.00
+转账时间 2026年12月10日 19:25:27
+收款时间 2026年12月10日 20:12:19
+账单详情`
+
+const FEW_SHOT_ASSISTANT_5 = JSON.stringify({
+  isBill: true,
+  kind: 'expense',
+  amount: 32,
+  occurredOn: '2026-12-10',
+  merchant: '许卢炜锋',
+  item: null,
+  paymentMethod: null,
+  categoryPath: null,
+  accountName: null,
+  toAccountName: null,
+  confidence: 0.96,
+})
+
 /** 构造发往大模型的完整提示词消息序列。 */
 export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
   const userContent = [
@@ -305,6 +389,10 @@ export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_1 },
     { role: 'user', content: FEW_SHOT_USER_2 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_2 },
+    { role: 'user', content: FEW_SHOT_USER_4 },
+    { role: 'assistant', content: FEW_SHOT_ASSISTANT_4 },
+    { role: 'user', content: FEW_SHOT_USER_5 },
+    { role: 'assistant', content: FEW_SHOT_ASSISTANT_5 },
     { role: 'user', content: FEW_SHOT_USER_3 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_3 },
     { role: 'user', content: userContent },
