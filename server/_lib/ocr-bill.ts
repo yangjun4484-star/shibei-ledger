@@ -119,6 +119,7 @@ const SYSTEM_PROMPT = `根据 iOS 截图 OCR 文本提取一笔已发生的交�
 - 同一笔明细重复显示金额只取一次。忽略原价、应付金额、优惠、累计省钱、积分、里程、卡尾号和单号。有多个互相冲突的实付金额且无法消歧时返回 isBill:false。
 - amount 填正数，单位元，最多两位小数。kind 为 expense（付款）、income（收款、退款到账）或 transfer（明确的本人账户间划转）。
 - 币种：金额带 RM 或 MYR 是马币，currency 填 "MYR"；带 ¥、￥或“元”是人民币，填 "CNY"；无法判断填 null。amount 填账单原币种的金额数字，不要自己换算；马币由程序按固定汇率 1 马币 = 1.61 人民币换算后入账，原金额会保留在备注里。
+- 双币种页面优先人民币实付：微信/支付宝境外支付成功页常同时显示大字 ¥ 实付金额和外币标价（如标价 5.00 马来西亚林吉特、市场汇率、优惠汇率）。此时 amount 填 ¥ 实付金额、currency 填 "CNY"，不要填外币标价，汇率和节省金额一律忽略。只有账单上没有人民币实付、只有外币金额时，才填外币金额和 "MYR"。
 - occurredOn 取本笔付款、交易或到账日期。缺少这类日期时可取订单的骑行或乘车日期；订单时间只有在能对应到已完成的这笔交易时才用。格式为 YYYY-MM-DD，只有状态栏时刻或日期无法确认时填 null。
 
 【微信 / 支付宝转账方向】
@@ -410,6 +411,50 @@ const FEW_SHOT_ASSISTANT_6 = JSON.stringify({
   confidence: 0.94,
 })
 
+const FEW_SHOT_USER_7 = `当前日期参考：2026-12-12
+
+【可选支出分类】
+- 餐饮 > 早餐、午餐、晚餐、零食、饮料
+- 交通 > 打车、公交地铁
+- 人情 > 红包、请客、礼物
+- 其他
+
+【可选收入分类】
+- 其他 > 退款、其他收入
+
+【可选账户】
+- 微信钱包 (ewallet)
+- 支付宝 (ewallet)
+- 储蓄卡 (debit)
+
+【iOS OCR 原始文本】
+19:48
+支付成功
+MIXUE
+¥ 7.61
+标价 5.00马来西亚林吉特
+市场汇率 1马来西亚林吉特=1.607941人民币
+优惠 汇率升级卡和省钱卡叠加享
+1马来西亚林吉特=1.522381人民币
+汇率优惠为你节省约0.42元
+请轻触「下一步」向商户展示马来语付款凭证
+下一步`
+
+const FEW_SHOT_ASSISTANT_7 = JSON.stringify({
+  isBill: true,
+  kind: 'expense',
+  amount: 7.61,
+  currency: 'CNY',
+  occurredOn: null,
+  merchant: 'MIXUE',
+  item: null,
+  paymentMethod: null,
+  categoryPath: '餐饮 > 饮料',
+  accountName: null,
+  toAccountName: null,
+  confidence: 0.96,
+})
+
 /** 构造发往大模型的完整提示词消息序列。 */
 export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
   const userContent = [
@@ -440,6 +485,8 @@ export function buildOcrBillMessages(ctx: OcrExtractionContext): ChatMessage[] {
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_5 },
     { role: 'user', content: FEW_SHOT_USER_6 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_6 },
+    { role: 'user', content: FEW_SHOT_USER_7 },
+    { role: 'assistant', content: FEW_SHOT_ASSISTANT_7 },
     { role: 'user', content: FEW_SHOT_USER_3 },
     { role: 'assistant', content: FEW_SHOT_ASSISTANT_3 },
     { role: 'user', content: userContent },
@@ -730,6 +777,19 @@ function formatYuanSimple(cents: number): string {
   return (cents / 100).toFixed(2)
 }
 
+// 微信/支付宝境外支付页的大字 ¥ 实付金额在 OCR 里通常独占一行。
+// 模型若误取外币标价（currency=MYR），用这个人民币实付覆盖，避免再按固定汇率换算。
+function standaloneYuanAmountCents(ocrText: string): number | null {
+  const found = new Set<number>()
+  for (const line of ocrText.normalize('NFKC').split(/\r?\n/)) {
+    const match = line.trim().match(/^[¥￥]\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})$/)
+    if (!match) continue
+    const cents = Number(match[1]!.replaceAll(',', '')) * 100 + Number(match[2])
+    if (cents > 0 && cents <= MAX_AMOUNT_CENTS) found.add(cents)
+  }
+  return found.size === 1 ? [...found][0]! : null
+}
+
 export function buildOcrSummary(parsed: OcrTransactionParsedDto, saved: boolean): string {
   const prefix = saved ? '已记账' : '预览'
   const kindLabel = parsed.kind === 'expense' ? '支出' : parsed.kind === 'income' ? '收入' : '转账'
@@ -774,8 +834,11 @@ export function resolveOcrBill(
   }
 
   // 马币账单按固定汇率换算成人民币入账，原金额保留在备注里。
+  // 但页面若已显示人民币实付（独占一行的 ¥ 金额），以实付为准，不再换算外币标价。
   const isMyr = raw.currency === 'MYR'
-  const convertedAmountCents = isMyr ? Math.round(amountCents * MYR_TO_CNY_RATE) : amountCents
+  const yuanPaidCents = isMyr ? standaloneYuanAmountCents(ctx.ocrText) : null
+  const convertedAmountCents = yuanPaidCents
+    ?? (isMyr ? Math.round(amountCents * MYR_TO_CNY_RATE) : amountCents)
 
   const modelDate = normalizeDateKey(raw.occurredOn)
   const occurredOn = ctx.overrideOccurredOn ?? modelDate ?? ctx.today

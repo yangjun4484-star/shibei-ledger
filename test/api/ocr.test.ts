@@ -366,9 +366,9 @@ describe('OCR 账单提示词与结果映射引擎', () => {
       categories: SAMPLE_CATEGORIES,
       accounts: SAMPLE_ACCOUNTS,
     })
-    // system + 六个示例（user/assistant 各六条）+ 本次用户文本。
-    expect(messages).toHaveLength(14)
-    expect(messages.filter((m) => m.role === 'user')).toHaveLength(7)
+    // system + 七个示例（user/assistant 各七条）+ 本次用户文本。
+    expect(messages).toHaveLength(16)
+    expect(messages.filter((m) => m.role === 'user')).toHaveLength(8)
 
     const bikeSample = messages.at(-3)?.content ?? ''
     expect(bikeSample).toContain('卡路里粉碎机')
@@ -458,6 +458,60 @@ describe('OCR 账单提示词与结果映射引擎', () => {
     expect(resolved.amountCents).toBe(4025)
     expect(resolved.note).toContain('原 RM25.00')
     expect(resolved.note).toContain('Grab')
+  })
+
+  test('双币种支付页以人民币实付为准，不拿外币标价再换算', () => {
+    const ocrText = [
+      '19:48',
+      '支付成功',
+      'MIXUE',
+      '¥ 7.61',
+      '标价 5.00马来西亚林吉特',
+      '市场汇率 1马来西亚林吉特=1.607941人民币',
+      '优惠 汇率升级卡和省钱卡叠加享',
+      '1马来西亚林吉特=1.522381人民币',
+      '汇率优惠为你节省约0.42元',
+    ].join('\n')
+    const messages = buildOcrBillMessages({
+      ocrText: '随便一段',
+      today: '2026-12-12',
+      categories: SAMPLE_CATEGORIES,
+      accounts: SAMPLE_ACCOUNTS,
+    })
+    // 双币种示例紧跟马币打车示例之后，答案应取 ¥7.61 实付而非 RM5.00 标价。
+    const dualAnswer = parseOcrModelJson(messages[12]?.content ?? '')
+    expect(dualAnswer).toMatchObject({
+      kind: 'expense',
+      amount: 7.61,
+      currency: 'CNY',
+      merchant: 'MIXUE',
+    })
+    // 即使模型误取 RM5.00 标价，程序也用页面上的 ¥7.61 实付覆盖，不算成 ¥8.05。
+    const resolved = resolveOcrBill(
+      parseOcrModelJson(JSON.stringify({
+        isBill: true,
+        kind: 'expense',
+        amount: 5,
+        currency: 'MYR',
+        occurredOn: null,
+        merchant: 'MIXUE',
+        item: null,
+        paymentMethod: null,
+        categoryPath: '餐饮 > 饮料',
+        accountName: null,
+        toAccountName: null,
+        confidence: 0.9,
+      })),
+      {
+        ocrText,
+        today: '2026-12-12',
+        categories: SAMPLE_CATEGORIES,
+        accounts: SAMPLE_ACCOUNTS,
+      },
+    )
+    expect(resolved.amountCents).toBe(761)
+    expect(resolved.note).toContain('原 RM5.00')
+    expect(resolved.note).toContain('MIXUE')
   })
 
   test('备注由清洗后的商户和商品拼装，模型备注中的优惠或口号不参与', () => {
